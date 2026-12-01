@@ -51,6 +51,100 @@ jobs:
       - name: Sync Capacitor
         run: npx cap sync android
 
+      - name: Fix Android GPS permissions and button
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
+          tree = ET.parse(manifest)
+          root = tree.getroot()
+          ns = "{http://schemas.android.com/apk/res/android}"
+
+          permissions = [
+              "android.permission.ACCESS_COARSE_LOCATION",
+              "android.permission.ACCESS_FINE_LOCATION"
+          ]
+
+          existing = {
+              e.attrib.get(ns + "name")
+              for e in root.findall("uses-permission")
+          }
+
+          for permission in permissions:
+              if permission not in existing:
+                  el = ET.Element("uses-permission")
+                  el.set(ns + "name", permission)
+                  root.insert(0, el)
+
+          tree.write(manifest, encoding="utf-8", xml_declaration=True)
+
+          app = Path("www/app.js")
+          source = app.read_text(encoding="utf-8")
+
+          old = '''/* ---- GPS ---- */
+          $("#gpsBtn").onclick=()=>{if(!navigator.geolocation)return toast("الموقع غير مدعوم");$("#gpsMsg").textContent="جارٍ التحديد...";navigator.geolocation.getCurrentPosition(p=>{form.lat.value=p.coords.latitude;form.lng.value=p.coords.longitude;$("#gpsMsg").textContent="تم تحديد الموقع ✓"},()=>{$("#gpsMsg").textContent="تعذر تحديد الموقع";toast("فعّل GPS وأذن التطبيق بالموقع")},{enableHighAccuracy:true,timeout:20000})};'''
+
+          new = '''/* ---- GPS ---- */
+          $("#gpsBtn").onclick=async()=>{
+            const geo=P("Geolocation");
+            $("#gpsMsg").textContent="جارٍ طلب إذن الموقع...";
+            try{
+              let pos;
+              if(native()){
+                if(!geo)throw new Error("إضافة تحديد الموقع غير مثبتة");
+                let permission=await geo.checkPermissions();
+                if(permission.location!=="granted"){
+                  permission=await geo.requestPermissions({permissions:["location"]});
+                }
+                if(permission.location!=="granted"){
+                  throw new Error("تم رفض إذن الموقع. اسمح للتطبيق باستخدام الموقع من إعدادات أندرويد.");
+                }
+                $("#gpsMsg").textContent="جارٍ تحديد موقعك...";
+                pos=await geo.getCurrentPosition({
+                  enableHighAccuracy:true,
+                  timeout:30000,
+                  maximumAge:0
+                });
+              }else{
+                if(!navigator.geolocation)throw new Error("الموقع غير مدعوم");
+                pos=await new Promise((resolve,reject)=>
+                  navigator.geolocation.getCurrentPosition(resolve,reject,{
+                    enableHighAccuracy:true,
+                    timeout:30000,
+                    maximumAge:0
+                  })
+                );
+              }
+
+              form.lat.value=pos.coords.latitude;
+              form.lng.value=pos.coords.longitude;
+              $("#gpsMsg").textContent="تم تحديد الموقع ✓";
+              toast("تم تحديد موقعك بنجاح");
+
+            }catch(err){
+              $("#gpsMsg").textContent="تعذر تحديد الموقع";
+              const code=err&&err.code;
+
+              if(code===1||code==="OS-PLUG-GLOC-0007"||code==="OS-PLUG-GLOC-0009"){
+                toast("اسمح للتطبيق باستخدام الموقع، وفعّل GPS");
+              }else if(code===3||code==="OS-PLUG-GLOC-0010"){
+                toast("لم يصل GPS لموقعك. اخرج لمكان مفتوح وحاول مرة أخرى");
+              }else{
+                toast(err&&err.message?String(err.message):"تعذر تحديد الموقع");
+              }
+            }
+          };'''
+
+          if old not in source:
+              raise SystemExit("ERROR: GPS code not found. Build stopped safely.")
+
+          app.write_text(source.replace(old, new), encoding="utf-8")
+          print("GPS fix applied successfully.")
+          PY
+
       - name: Build APK
         run: |
           cd android
